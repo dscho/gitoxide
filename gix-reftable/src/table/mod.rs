@@ -78,6 +78,14 @@ impl<'a> Table<'a> {
         (self.footer.object_index != 0).then_some(self.footer.object_index)
     }
 
+    pub(crate) fn object_index_end(&self) -> usize {
+        [self.footer.logs, self.body_end()]
+            .into_iter()
+            .filter(|offset| *offset != 0 && *offset > self.footer.object_index)
+            .min()
+            .expect("the footer always follows the object index")
+    }
+
     pub(crate) fn object_id_len(&self) -> usize {
         self.footer.object_id_len
     }
