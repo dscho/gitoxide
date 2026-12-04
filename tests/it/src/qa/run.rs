@@ -179,17 +179,27 @@ pub fn commands(metadata: &Value, selection: &Value, stages: &[String]) -> Resul
             }
             "docs" if exhaustive => out.push(Command::new("just", &["doc"])),
             "docs" => {
-                let packages: Vec<_> = selected
-                    .iter()
-                    .copied()
-                    .filter(|name| has_target(by_name[name], "doc"))
-                    .collect();
-                if packages.is_empty() {
-                    continue;
+                for name in selected.iter().copied().filter(|name| has_target(by_name[name], "doc")) {
+                    let settings = &by_name[name]["metadata"]["docs"]["rs"];
+                    let mut command = cargo(&["doc", "--locked", "--no-deps"], &[name], false);
+                    for flag in ["all-features", "no-default-features"] {
+                        if let Some(enabled) = settings.get(flag)
+                            && enabled
+                                .as_bool()
+                                .ok_or_raise(|| message!("{name}: docs.rs.{flag} must be a boolean"))?
+                        {
+                            command.args.push(format!("--{flag}"));
+                        }
+                    }
+                    if let Some(features) = settings.get("features") {
+                        let features = strings(features, "docs.rs.features")?;
+                        if !features.is_empty() {
+                            command.args.extend(["--features".into(), features.join(",")]);
+                        }
+                    }
+                    command.env.insert("RUSTDOCFLAGS".into(), "-D warnings".into());
+                    out.push(command);
                 }
-                let mut command = cargo(&["doc", "--locked", "--no-deps"], &packages, false);
-                command.env.insert("RUSTDOCFLAGS".into(), "-D warnings".into());
-                out.push(command);
             }
             "journey"
                 if exhaustive
@@ -684,6 +694,44 @@ mod tests {
         assert!(
             super::commands(&metadata(), &plan("fast", &["gitoxide"]), &["default-doctests".into()])?.is_empty(),
             "Cargo rejects binary-only doctest selections"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fast_docs_use_each_crates_declared_features() -> gix_error::TestResult {
+        let mut metadata = metadata();
+        for (index, settings) in [
+            json!({"features": ["sha1", "gix/sha256"], "all-features": false, "no-default-features": true}),
+            json!({"features": [], "all-features": true, "no-default-features": false}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let package = &mut metadata["packages"][index];
+            package["targets"][0]["doc"] = true.into();
+            package["metadata"]["docs"]["rs"] = settings;
+        }
+        let commands = commands(&metadata, &plan("fast", &["a", "b", "gitoxide"]), &["docs".into()])?;
+        assert_eq!(commands.len(), 2, "documentation feature choices belong to each crate");
+        assert_eq!(
+            commands[0].args,
+            [
+                "doc",
+                "--locked",
+                "--no-deps",
+                "-p",
+                "a",
+                "--no-default-features",
+                "--features",
+                "sha1,gix/sha256"
+            ],
+            "declared features include dependency features without enabling defaults"
+        );
+        assert_eq!(
+            commands[1].args,
+            ["doc", "--locked", "--no-deps", "-p", "b", "--all-features"],
+            "one crate's feature flags do not affect another or select undocumented targets"
         );
         Ok(())
     }
